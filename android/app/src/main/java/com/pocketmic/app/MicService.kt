@@ -26,17 +26,14 @@ import com.pocketmic.app.engine.StreamEngine
 
 /**
  * Owns the microphone stream. After Stop, the audio engine, locks and sockets are released while
- * this small controller service remains alive to show a persistent Start notification.
+ * this lightweight controller remains alive with a persistent Start notification.
  *
- * Android 14+ restricts microphone foreground-service starts from the background. The Start
- * notification action therefore opens MainActivity, where the user can start from the foreground.
+ * Android 10 (the user's target) permits the notification action to start the microphone
+ * foreground service directly. On Android 14+, Start opens the activity because background
+ * microphone foreground-service starts are restricted by the platform.
  */
 class MicService : Service() {
-    private data class NotificationContent(
-        val text: String,
-        val muted: Boolean,
-        val running: Boolean,
-    )
+    private data class NotificationContent(val text: String, val muted: Boolean, val running: Boolean)
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var engine: StreamEngine? = null
@@ -61,6 +58,9 @@ class MicService : Service() {
             .setShowBadge(false)
             .build()
         NotificationManagerCompat.from(this).createNotificationChannel(channel)
+
+        // Start as a non-microphone foreground service. The idle controller has no AudioRecord,
+        // network engine, wake lock, Wi-Fi lock or polling loop.
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(offContent()))
     }
 
@@ -116,6 +116,7 @@ class MicService : Service() {
         newEngine.start()
         mainHandler.removeCallbacks(refreshTick)
         mainHandler.post(refreshTick)
+        shownNotification = null
         showNotification(startingContent())
     }
 
@@ -189,7 +190,7 @@ class MicService : Service() {
         val openApp = PendingIntent.getActivity(
             this, REQUEST_OPEN,
             Intent(this, MainActivity::class.java)
-                .setAction(if (content.running) Intent.ACTION_MAIN else ACTION_START_FROM_NOTIFICATION)
+                .setAction(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -218,7 +219,16 @@ class MicService : Service() {
                 actionIntent(ACTION_STOP, REQUEST_STOP)))
             builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         } else {
-            builder.addAction(NotificationCompat.Action(R.drawable.ic_mic, getString(R.string.start), openApp))
+            // Android 10 can safely process this service action while the app is backgrounded.
+            // Android 14+ receives an activity PendingIntent instead.
+            val startPendingIntent = if (Build.VERSION.SDK_INT >= 34) {
+                openApp
+            } else {
+                actionIntent(ACTION_START, REQUEST_START)
+            }
+            builder.addAction(NotificationCompat.Action(
+                R.drawable.ic_mic, getString(R.string.start), startPendingIntent,
+            ))
         }
         return builder.build()
     }
@@ -229,7 +239,6 @@ class MicService : Service() {
 
     companion object {
         const val ACTION_START = "com.pocketmic.app.action.START"
-        const val ACTION_START_FROM_NOTIFICATION = "com.pocketmic.app.action.START_FROM_NOTIFICATION"
         const val ACTION_MUTE = "com.pocketmic.app.action.MUTE"
         const val ACTION_UNMUTE = "com.pocketmic.app.action.UNMUTE"
         const val ACTION_STOP = "com.pocketmic.app.action.STOP"
@@ -242,6 +251,7 @@ class MicService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val UI_REFRESH_MS = 1_000L
         private const val REQUEST_OPEN = 0
+        private const val REQUEST_START = 4
         private const val REQUEST_MUTE = 1
         private const val REQUEST_UNMUTE = 2
         private const val REQUEST_STOP = 3
