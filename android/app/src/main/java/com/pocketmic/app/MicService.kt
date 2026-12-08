@@ -25,12 +25,10 @@ import com.pocketmic.app.engine.MicState
 import com.pocketmic.app.engine.StreamEngine
 
 /**
- * Owns the microphone stream. After Stop, the audio engine, locks and sockets are released while
- * this lightweight controller remains alive with a persistent Start notification.
- *
- * On Android 10 the Start notification action can call this already-running service directly.
- * Android 14+ uses an Activity PendingIntent fallback so the user-visible Activity can start mic
- * capture under the newer while-in-use permission rules.
+ * Foreground service only while the microphone is streaming. Stop releases AudioRecord, sockets,
+ * Wi-Fi binding and stream locks, detaches an ordinary persistent notification with a Start
+ * action, and then destroys this service. Tapping Start launches a fresh foreground-service
+ * instance directly from the notification (a user-initiated notification action).
  */
 class MicService : Service() {
     private data class NotificationContent(val text: String, val muted: Boolean, val running: Boolean)
@@ -58,11 +56,6 @@ class MicService : Service() {
             .setShowBadge(false)
             .build()
         NotificationManagerCompat.from(this).createNotificationChannel(channel)
-
-        // Keep a small ongoing controller notification visible even while the mic is stopped.
-        // AudioRecord, network sockets, stream locks and periodic refresh are created only by start().
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(offContent()))
-        shownNotification = offContent()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -70,14 +63,15 @@ class MicService : Service() {
             ACTION_START -> start()
             ACTION_MUTE -> engine?.setMuted(true)
             ACTION_UNMUTE -> engine?.setMuted(false)
-            ACTION_STOP -> stopStreaming()
+            ACTION_STOP -> stopStreaming(startId)
+            else -> stopSelf(startId)
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        stopStreaming(removeNotification = true)
+        releaseStreaming()
         super.onDestroy()
     }
 
@@ -86,12 +80,16 @@ class MicService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
-        ) return
+        ) {
+            stopWithIdleNotification()
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             AppState.publish(MicStatus(running = false,
                 startError = getString(R.string.error_mic_unavailable)))
+            stopWithIdleNotification()
             return
         }
 
@@ -121,7 +119,7 @@ class MicService : Service() {
         showNotification(startingContent())
     }
 
-    private fun stopStreaming(removeNotification: Boolean = false) {
+    private fun releaseStreaming() {
         mainHandler.removeCallbacks(refreshTick)
         engine?.let {
             it.listener = null
@@ -133,13 +131,30 @@ class MicService : Service() {
         locks?.release()
         locks = null
         if (AppState.status.running) AppState.publish(MicStatus.OFF)
+    }
 
-        if (removeNotification) {
+    private fun stopStreaming(startId: Int) {
+        releaseStreaming()
+        stopWithIdleNotification(startId)
+    }
+
+    /**
+     * Detaches the existing foreground notification so it remains as a normal notification.
+     * The service then exits: no AudioRecord, worker, socket, wake lock or resident service remains.
+     */
+    private fun stopWithIdleNotification(startId: Int? = null) {
+        val notification = buildNotification(offContent())
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
             NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
         } else {
-            shownNotification = null
-            showNotification(offContent())
+            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
         }
+        shownNotification = offContent()
+        if (startId != null) stopSelf(startId) else stopSelf()
     }
 
     private fun failStart(e: RuntimeException) {
@@ -147,8 +162,7 @@ class MicService : Service() {
         val reason = e.message ?: e.javaClass.simpleName
         AppState.publish(MicStatus(running = false,
             startError = getString(R.string.error_service_start, reason)))
-        shownNotification = null
-        showNotification(offContent())
+        stopWithIdleNotification()
     }
 
     private fun publish() {
@@ -193,7 +207,7 @@ class MicService : Service() {
             Intent(this, MainActivity::class.java)
                 .setAction(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -220,17 +234,10 @@ class MicService : Service() {
                 actionIntent(ACTION_STOP, REQUEST_STOP)))
             builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         } else {
-            val startPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                PendingIntent.getActivity(
-                    this, REQUEST_START_ACTIVITY,
-                    Intent(this, MainActivity::class.java)
-                        .setAction(ACTION_START_FROM_NOTIFICATION)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-            } else {
-                actionIntent(ACTION_START, REQUEST_START)
-            }
+            val startPendingIntent = PendingIntent.getForegroundService(
+                this, REQUEST_START, intent(this, ACTION_START),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
             builder.addAction(NotificationCompat.Action(
                 R.drawable.ic_mic, getString(R.string.start), startPendingIntent,
             ))
@@ -258,7 +265,6 @@ class MicService : Service() {
         private const val UI_REFRESH_MS = 1_000L
         private const val REQUEST_OPEN = 0
         private const val REQUEST_START = 4
-        private const val REQUEST_START_ACTIVITY = 5
         private const val REQUEST_MUTE = 1
         private const val REQUEST_UNMUTE = 2
         private const val REQUEST_STOP = 3
