@@ -28,9 +28,9 @@ import com.pocketmic.app.engine.StreamEngine
  * Owns the microphone stream. After Stop, the audio engine, locks and sockets are released while
  * this lightweight controller remains alive with a persistent Start notification.
  *
- * Android 10 (the user's target) permits the notification action to start the microphone
- * foreground service directly. On Android 14+, Start opens the activity because background
- * microphone foreground-service starts are restricted by the platform.
+ * On Android 10 the Start notification action can call this already-running service directly.
+ * Android 14+ uses an Activity PendingIntent fallback so the user-visible Activity can start mic
+ * capture under the newer while-in-use permission rules.
  */
 class MicService : Service() {
     private data class NotificationContent(val text: String, val muted: Boolean, val running: Boolean)
@@ -59,9 +59,10 @@ class MicService : Service() {
             .build()
         NotificationManagerCompat.from(this).createNotificationChannel(channel)
 
-        // Start as a non-microphone foreground service. The idle controller has no AudioRecord,
-        // network engine, wake lock, Wi-Fi lock or polling loop.
+        // Keep a small ongoing controller notification visible even while the mic is stopped.
+        // AudioRecord, network sockets, stream locks and periodic refresh are created only by start().
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(offContent()))
+        shownNotification = offContent()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -219,10 +220,14 @@ class MicService : Service() {
                 actionIntent(ACTION_STOP, REQUEST_STOP)))
             builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         } else {
-            // Android 10 can safely process this service action while the app is backgrounded.
-            // Android 14+ receives an activity PendingIntent instead.
-            val startPendingIntent = if (Build.VERSION.SDK_INT >= 34) {
-                openApp
+            val startPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                PendingIntent.getActivity(
+                    this, REQUEST_START_ACTIVITY,
+                    Intent(this, MainActivity::class.java)
+                        .setAction(ACTION_START_FROM_NOTIFICATION)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
             } else {
                 actionIntent(ACTION_START, REQUEST_START)
             }
@@ -239,6 +244,7 @@ class MicService : Service() {
 
     companion object {
         const val ACTION_START = "com.pocketmic.app.action.START"
+        const val ACTION_START_FROM_NOTIFICATION = "com.pocketmic.app.action.START_FROM_NOTIFICATION"
         const val ACTION_MUTE = "com.pocketmic.app.action.MUTE"
         const val ACTION_UNMUTE = "com.pocketmic.app.action.UNMUTE"
         const val ACTION_STOP = "com.pocketmic.app.action.STOP"
@@ -252,6 +258,7 @@ class MicService : Service() {
         private const val UI_REFRESH_MS = 1_000L
         private const val REQUEST_OPEN = 0
         private const val REQUEST_START = 4
+        private const val REQUEST_START_ACTIVITY = 5
         private const val REQUEST_MUTE = 1
         private const val REQUEST_UNMUTE = 2
         private const val REQUEST_STOP = 3
