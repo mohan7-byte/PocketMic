@@ -74,8 +74,9 @@ release the microphone; while off, the phone is silent on the network.
 After stopping, PocketMic releases audio capture, the streaming engine, sockets, Wi-Fi binding and
 wake/Wi-Fi locks, then exits the service while leaving an ongoing notification with a **Start**
 action. Tapping **Start** launches a fresh microphone foreground service directly from the
-notification, without opening the app. Lock-screen visibility depends on the phone's notification
-privacy settings.
+notification, without opening the app. The idle state does not keep the app's service process,
+audio capture thread, or network engine alive. Lock-screen visibility depends on the phone's
+notification privacy settings.
 
 ## How it works
 
