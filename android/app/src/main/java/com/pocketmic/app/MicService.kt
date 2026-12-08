@@ -251,7 +251,6 @@ class MicService : Service() {
 
     companion object {
         const val ACTION_START = "com.pocketmic.app.action.START"
-        const val ACTION_START_FROM_NOTIFICATION = "com.pocketmic.app.action.START_FROM_NOTIFICATION"
         const val ACTION_MUTE = "com.pocketmic.app.action.MUTE"
         const val ACTION_UNMUTE = "com.pocketmic.app.action.UNMUTE"
         const val ACTION_STOP = "com.pocketmic.app.action.STOP"
