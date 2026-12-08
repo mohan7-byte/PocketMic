@@ -48,6 +48,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Install the fork alongside the upstream PocketMic without a signing-key conflict.
+            applicationIdSuffix = ".fork"
+            versionNameSuffix = "-fork"
+        }
         release {
             signingConfig = signingConfigs.findByName("release")
             optimization {
