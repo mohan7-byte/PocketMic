@@ -56,8 +56,8 @@ pointing `JAVA_HOME` at it and adding `--no-daemon`, so that no prompt appears.
 - **adb:** enable *Developer options > USB debugging*, connect the phone, then
   `adb install -r PocketMic-vX.Y.Z.apk` (adb is in the SDK's `platform-tools`).
 
-A debug build (`app-debug.apk`) is signed with a different key than the releases, so Android
-refuses to update one with the other: uninstall first when switching.
+The debug build uses the separate application ID `com.pocketmic.app.fork`, so it can be
+installed alongside the upstream PocketMic release without uninstalling it.
 
 ## Use
 
