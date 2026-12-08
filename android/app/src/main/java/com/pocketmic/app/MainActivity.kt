@@ -82,12 +82,6 @@ class MainActivity : AppCompatActivity() {
             render(AppState.status)
         }
 
-        // The idle notification's Start action opens this activity. Start only after the activity
-        // is resumed/visible, satisfying Android's microphone foreground-service start rules.
-        if (intent?.action == MicService.ACTION_START_FROM_NOTIFICATION) {
-            binding.root.post { onStartStopClicked() }
-            intent.action = Intent.ACTION_MAIN
-        }
     }
 
     override fun onStart() {
