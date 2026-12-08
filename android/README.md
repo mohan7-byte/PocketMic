@@ -71,6 +71,12 @@ refuses to update one with the other: uninstall first when switching.
 PocketMic keeps streaming with the screen off. Tap **Stop** (in the app or the notification) to
 release the microphone; while off, the phone is silent on the network.
 
+After stopping, PocketMic releases audio capture, the streaming engine, sockets, Wi-Fi binding and
+wake/Wi-Fi locks, then exits the service while leaving an ongoing notification with a **Start**
+action. Tapping **Start** launches a fresh microphone foreground service directly from the
+notification, without opening the app. Lock-screen visibility depends on the phone's notification
+privacy settings.
+
 ## How it works
 
 - The phone is the UDP **server** on port 50505 and the PC always sends first, so Windows
