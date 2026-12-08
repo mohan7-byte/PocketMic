@@ -50,8 +50,9 @@
     <string name="notifications_denied">Notifications are off, so the Mute and Stop controls will not appear in the notification shade.</string>
 
     <string name="channel_name">Microphone status</string>
-    <string name="channel_description">Shown while PocketMic is using the microphone</string>
+    <string name="channel_description">Shown while PocketMic is running</string>
     <string name="notification_waiting">Mic on - waiting for PC</string>
+    <string name="notification_stopped">Microphone stopped — ready to start</string>
     <string name="notification_streaming">Streaming to %1$s</string>
     <string name="notification_mic_unavailable">Microphone unavailable</string>
     <string name="notification_mic_silenced">Mic in use by a call or another app - sending silence</string>

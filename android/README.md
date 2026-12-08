@@ -56,8 +56,8 @@ pointing `JAVA_HOME` at it and adding `--no-daemon`, so that no prompt appears.
 - **adb:** enable *Developer options > USB debugging*, connect the phone, then
   `adb install -r PocketMic-vX.Y.Z.apk` (adb is in the SDK's `platform-tools`).
 
-A debug build (`app-debug.apk`) is signed with a different key than the releases, so Android
-refuses to update one with the other: uninstall first when switching.
+The debug build uses the separate application ID `com.pocketmic.app.fork`, so it can be
+installed alongside the upstream PocketMic release without uninstalling it.
 
 ## Use
 
@@ -70,6 +70,13 @@ refuses to update one with the other: uninstall first when switching.
 
 PocketMic keeps streaming with the screen off. Tap **Stop** (in the app or the notification) to
 release the microphone; while off, the phone is silent on the network.
+
+After stopping, PocketMic releases audio capture, the streaming engine, sockets, Wi-Fi binding and
+wake/Wi-Fi locks, then exits the service while leaving an ongoing notification with a **Start**
+action. Tapping **Start** launches a fresh microphone foreground service directly from the
+notification, without opening the app. The idle state does not keep the app's service process,
+audio capture thread, or network engine alive. Lock-screen visibility depends on the phone's
+notification privacy settings.
 
 ## How it works
 
