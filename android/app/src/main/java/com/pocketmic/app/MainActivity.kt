@@ -35,8 +35,6 @@ class MainActivity : AppCompatActivity() {
     private var wifiAddress: String? = null
     private var dialog: AlertDialog? = null
     private val statusListener: (MicStatus) -> Unit = { render(it) }
-
-    /** shouldShowRequestPermissionRationale(RECORD_AUDIO) when the pending request was launched. */
     private var micRationaleBeforeRequest = false
 
     private val permissionRequest =
@@ -69,14 +67,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.micModeSpinner.adapter = ArrayAdapter.createFromResource(
-            this,
-            R.array.mic_modes,
-            android.R.layout.simple_spinner_item,
+            this, R.array.mic_modes, android.R.layout.simple_spinner_item,
         ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        // On recreation (e.g. rotation) the views restore what the user had typed.
         if (savedInstanceState == null) {
             binding.phoneNameInput.setText(settings.phoneName)
-            // ASCII digits whatever the locale, so the value parses back with toIntOrNull().
             binding.portInput.setText(String.format(Locale.ROOT, "%d", settings.port))
             binding.micModeSpinner.setSelection(settings.micMode.ordinal)
         }
@@ -86,6 +80,13 @@ class MainActivity : AppCompatActivity() {
         binding.portInput.doAfterTextChanged {
             binding.portLayout.error = null
             render(AppState.status)
+        }
+
+        // The idle notification's Start action opens this activity. Start only after the activity
+        // is resumed/visible, satisfying Android's microphone foreground-service start rules.
+        if (intent?.action == MicService.ACTION_START_FROM_NOTIFICATION) {
+            binding.root.post { onStartStopClicked() }
+            intent.action = Intent.ACTION_MAIN
         }
     }
 
@@ -100,7 +101,6 @@ class MainActivity : AppCompatActivity() {
         if (!AppState.status.running) saveSettings(reportErrors = false)
     }
 
-    // A pending permission result is delivered to the recreated activity, which needs this too.
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(KEY_MIC_RATIONALE_BEFORE_REQUEST, micRationaleBeforeRequest)
@@ -121,14 +121,12 @@ class MainActivity : AppCompatActivity() {
     private fun render(status: MicStatus) {
         val running = status.running
         val engine = status.engine.takeIf { running }
-
         binding.statusText.text = when {
             !running -> getString(R.string.status_off)
             engine == null || engine.state == EngineState.STARTING -> getString(R.string.status_starting)
             engine.state == EngineState.STREAMING -> getString(R.string.status_streaming, engine.pcName)
             else -> getString(R.string.status_waiting)
         }
-
         val error = when {
             status.startError != null -> status.startError
             engine == null -> null
@@ -139,21 +137,16 @@ class MainActivity : AppCompatActivity() {
         }
         binding.errorText.text = error
         binding.errorText.isVisible = error != null
-
         val port = engine?.port?.takeIf { it != 0 }
-            ?: binding.portInput.text?.toString()?.toIntOrNull()
-            ?: settings.port
-        binding.addressText.text = wifiAddress
-            ?.let { getString(R.string.address_format, it, port) }
+            ?: binding.portInput.text?.toString()?.toIntOrNull() ?: settings.port
+        binding.addressText.text = wifiAddress?.let { getString(R.string.address_format, it, port) }
             ?: getString(R.string.address_unknown)
         binding.wifiWarning.isVisible = wifiAddress == null
-
         binding.startButton.setText(if (running) R.string.stop else R.string.start)
         binding.muteButton.isEnabled = running
         binding.muteButton.setText(if (engine?.muted == true) R.string.unmute else R.string.mute)
         binding.levelMeter.progress = meterPercent(engine?.level ?: 0f)
         binding.statsText.text = statsText(engine)
-
         binding.micModeSpinner.isEnabled = !running
         binding.phoneNameLayout.isEnabled = !running
         binding.portLayout.isEnabled = !running
@@ -167,7 +160,6 @@ class MainActivity : AppCompatActivity() {
         return getString(R.string.stats_format, engine.packetsSent, loss, buffer)
     }
 
-    /** Maps a 0..1 peak level onto 0..100 over a -60..0 dBFS scale. */
     private fun meterPercent(level: Float): Int {
         if (level <= 0f) return 0
         val db = 20 * log10(level)
@@ -176,7 +168,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun onStartStopClicked() {
         if (AppState.status.running) {
-            stopService(Intent(this, MicService::class.java))
+            startService(MicService.intent(this, MicService.ACTION_STOP))
             return
         }
         if (!saveSettings(reportErrors = true)) return
@@ -196,7 +188,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Asks for the microphone, and for notifications too if they are still missing. */
     private fun askForPermissions() {
         val mic = Manifest.permission.RECORD_AUDIO
         micRationaleBeforeRequest = shouldShowRequestPermissionRationale(mic)
@@ -204,15 +195,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onPermissionResult(results: Map<String, Boolean>) {
-        // Empty when Android cancelled the request without asking anything.
         if (results.isEmpty()) return
         val mic = Manifest.permission.RECORD_AUDIO
-        val outcome = MicPermission.outcome(
+        when (MicPermission.outcome(
             granted = isGranted(mic),
             rationaleBefore = micRationaleBeforeRequest,
             rationaleAfter = shouldShowRequestPermissionRationale(mic),
-        )
-        when (outcome) {
+        )) {
             MicPermission.Outcome.STREAM -> {
                 if (missingNotificationPermission() != null) showNotificationsDenied()
                 startMic()
@@ -220,8 +209,7 @@ class MainActivity : AppCompatActivity() {
             MicPermission.Outcome.BLOCKED -> showOpenSettingsDialog()
             MicPermission.Outcome.DENIED ->
                 Snackbar.make(binding.root, R.string.mic_permission_denied, Snackbar.LENGTH_LONG)
-                    .setAction(R.string.open_settings) { openAppSettings() }
-                    .show()
+                    .setAction(R.string.open_settings) { openAppSettings() }.show()
         }
     }
 
@@ -229,13 +217,14 @@ class MainActivity : AppCompatActivity() {
         Snackbar.make(binding.root, R.string.notifications_denied, Snackbar.LENGTH_LONG).show()
 
     private fun startMic() {
-        // Must happen while this activity is visible: Android 14+ only lets a foreground service
-        // use the microphone if it was started from the foreground.
         try {
+            // The controller is already running with a persistent notification. Starting this
+            // action from a visible activity is permitted for microphone capture on Android 14+.
             ContextCompat.startForegroundService(this, MicService.intent(this, MicService.ACTION_START))
         } catch (e: IllegalStateException) {
             val reason = e.message ?: e.javaClass.simpleName
-            AppState.publish(MicStatus(running = false, startError = getString(R.string.error_service_start, reason)))
+            AppState.publish(MicStatus(running = false,
+                startError = getString(R.string.error_service_start, reason)))
         }
     }
 
@@ -244,15 +233,13 @@ class MainActivity : AppCompatActivity() {
         startService(MicService.intent(this, if (muted) MicService.ACTION_UNMUTE else MicService.ACTION_MUTE))
     }
 
-    /** Saves the settings; an invalid port is kept out and, if [reportErrors], flagged. */
     private fun saveSettings(reportErrors: Boolean): Boolean {
         settings.phoneName = binding.phoneNameInput.text?.toString().orEmpty()
         settings.micMode = MicMode.entries[binding.micModeSpinner.selectedItemPosition]
         val port = binding.portInput.text?.toString()?.trim()?.toIntOrNull()
         if (port == null || !AppSettings.isValidPort(port)) {
-            if (reportErrors) {
-                binding.portLayout.error = getString(R.string.error_port, AppSettings.MIN_PORT, AppSettings.MAX_PORT)
-            }
+            if (reportErrors) binding.portLayout.error =
+                getString(R.string.error_port, AppSettings.MIN_PORT, AppSettings.MAX_PORT)
             return false
         }
         settings.port = port
@@ -272,15 +259,10 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }
 
-    /** POST_NOTIFICATIONS if this Android version has it and it is not granted; optional for streaming. */
     private fun missingNotificationPermission(): String? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !isGranted(Manifest.permission.POST_NOTIFICATIONS)
-        ) {
-            Manifest.permission.POST_NOTIFICATIONS
-        } else {
-            null
-        }
+        ) Manifest.permission.POST_NOTIFICATIONS else null
 
     private fun isGranted(permission: String): Boolean =
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
